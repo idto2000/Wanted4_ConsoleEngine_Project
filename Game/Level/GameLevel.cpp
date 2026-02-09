@@ -1,0 +1,352 @@
+#include "GameLevel.h"
+#include "Actor/Player.h"
+#include "Actor/Enemy.h"
+#include "Actor/PlayerBullet.h"
+#include "Actor/EnemyBullet.h"
+#include "Actor/EnemySpawner.h"
+#include "Actor/MouseTester.h"
+#include "Render/Renderer.h"
+#include "Engine/Engine.h"
+#include "Actor/ObstacleSpawner.h"
+#include "Actor/Obstacle.h"
+#include "Actor/Item.h"
+#include "Actor/ItemSpawner.h"
+
+#include <iostream>
+
+//정적 변수 초기화
+GameLevel* GameLevel::instance = nullptr;
+
+GameLevel::GameLevel()
+{
+
+	instance = this;
+
+	// Player 액터 추가.
+	AddNewActor(new Player());
+
+	// 적 생성기 추가.
+	AddNewActor(new EnemySpawner());
+
+	// Test: 마우스 테스터 추가.
+	AddNewActor(new MouseTester());
+
+	// 장애물 추가
+	//AddNewActor(new ObstacleSpawner());
+
+	// 아이템 추가
+	AddNewActor(new ItemSpawner());
+}
+
+GameLevel::~GameLevel()
+{
+	isPlayerDead = false;
+	// [추가 3] 내가 사라질 때 instance도 비워줌
+	if (instance == this)
+	{
+		instance = nullptr;
+	}
+}
+
+GameLevel& GameLevel::Get()
+{
+	// 싱글턴(Singleton).
+	// 이 함수는 콘텐츠 프로젝트에서 접근함.
+	// 따라서 엔진은 이미 초기화 완료 상태.
+	if (!instance)
+	{
+		//return *nullptr;
+		std::cout << "Error: Player::Get(). instance is null\n";
+
+		// 디버그 모드에서만 동작함.
+		// 자동으로 중단점 걸림.
+		__debugbreak();
+	}
+
+	// Lazy-Pattern.
+	// 이펙티브 C++에 나옴.
+	//static Input instance;
+	return *instance;
+}
+
+void GameLevel::Tick(float deltaTime)
+{
+	super::Tick(deltaTime);
+
+	// 충돌 판정 처리.
+	ProcessCollisionPlayerBulletAndEnemy();
+	ProcessCollisionPlayerAndEnemyBullet();
+	ProcessCollisionPlayerBulletAndObstacle();
+	ProcessCollisionPlayerAndItem();
+}
+
+void GameLevel::Draw()
+{
+	super::Draw();
+
+	if (isPlayerDead)
+	{
+		// 플레이어 죽음 메시지 Renderer에 제출.
+		Renderer::Get().Submit("!Dead!", playerDeadPosition);
+
+		// 점수 보여주기.
+		ShowScore();
+
+		// 화면에 바로 표시.
+		Renderer::Get().PresentImmediately();
+
+		// 프로그램 정지.
+		Sleep(2000);
+
+		// 게임 종료.
+		Engine::Get().QuitEngine();
+	}
+
+	// 점수 보여주기.
+	ShowScore();
+}
+
+void GameLevel::KillAllEemies()
+{
+	for (Actor* actor : actors)
+	{
+		if (actor->IsTypeOf<Enemy>() || actor->IsTypeOf<EnemyBullet>())
+		{
+			actor->Destroy();
+			score += 10;
+		}
+	}
+}
+
+void GameLevel::PlayerShield()
+{
+}
+
+void GameLevel::PlayerSpeedBuster()
+{
+}
+
+void GameLevel::ProcessCollisionPlayerBulletAndEnemy()
+{
+	// 플레이어 탄약과 적 액터 필터링.
+	std::vector<Actor*> bullets;
+	std::vector<Enemy*> enemies;
+
+	// 액터 필터링.
+	for (Actor* const actor : actors)
+	{
+		if (actor->IsTypeOf<PlayerBullet>())
+		{
+			bullets.emplace_back(actor);
+			continue;
+		}
+
+		if (actor->IsTypeOf<Enemy>())
+		{
+			enemies.emplace_back(actor->As<Enemy>());
+		}
+	}
+
+	// 판정 안해도 되는지 확인.
+	if (bullets.size() == 0 || enemies.size() == 0)
+	{
+		return;
+	}
+
+	// 충돌 판정.
+	for (Actor* const bullet : bullets)
+	{
+		for (Enemy* const enemy : enemies)
+		{
+			// AABB 겹침 판정.
+			if (bullet->TestIntersect(enemy))
+			{
+				enemy->OnDamaged();
+				bullet->Destroy();
+
+				// 점수 추가.
+				score += 1;
+				
+				//점수가 올랐으니 무기 상태 체크
+				Player::Get().UpdateWeaponByScore(score);
+
+				continue;
+			}
+		}
+	}
+}
+
+void GameLevel::ProcessCollisionPlayerAndEnemyBullet()
+{
+	// 액터 필터링을 위한 변수.
+	Player* player = nullptr;
+	std::vector<Actor*> bullets;
+	
+	// 액터 필터링.
+	for (Actor* const actor : actors)
+	{
+		if (!player && actor->IsTypeOf<Player>())
+		{
+			player = actor->As<Player>();
+			continue;
+		}
+
+		if (actor->IsTypeOf<EnemyBullet>())
+		{
+			bullets.emplace_back(actor);
+		}
+	}
+
+	// 판정 처리 안해도 되는지 확인.
+	if (bullets.size() == 0 || !player)
+	{
+		return;
+	}
+
+	// 충돌 판정.
+	for (Actor* const bullet : bullets)
+	{
+		if (bullet->TestIntersect(player))
+		{
+			score -= 5;
+			bullet->Destroy();
+
+			if (score < 0)
+			{
+				score = 0;
+
+				// 플레이어 죽음 설정.
+				isPlayerDead = true;
+
+				// 죽은 위치 저장.
+				playerDeadPosition = player->GetPosition();
+
+				// 액터 제거 처리.
+				player->Destroy();
+				bullet->Destroy();
+			}
+			else
+			{
+				//점수가 깎였으니 무기 상태 체크
+				player->UpdateWeaponByScore(score);
+			}
+		
+			//한 프레임에 한 번만 피격 처리 
+			break;
+		}
+	}
+}
+
+void GameLevel::ProcessCollisionPlayerBulletAndObstacle()
+{
+
+	// 플레이어 탄약과 장애물 액터 필터링.
+	std::vector<Actor*> bullets;
+	std::vector<Obstacle*> obstacles;
+
+	// 액터 필터링.
+	for(Actor* const actor : actors)
+	{
+		if (actor->IsTypeOf<PlayerBullet>())
+		{
+			bullets.emplace_back(actor);
+			continue;
+		}
+
+		if (actor->IsTypeOf<Obstacle>())
+		{
+			obstacles.emplace_back(actor->As<Obstacle>());
+		}
+	}
+
+	// 판정 안해도 되는지 확인.
+	if(bullets.size() == 0 || obstacles.size() == 0)
+	{
+		return;
+	}
+
+	// 충돌 판정.
+	for(Actor* const bullet : bullets)
+	{
+		for(Obstacle* const obstacle : obstacles)
+		{
+			// AABB 겹침 판정.
+			if(bullet->TestIntersect(obstacle))
+			{
+				//장애물 데미지 함수 호출
+				obstacle->TackeDamaged();
+				bullet->Destroy();
+
+				// 점수 추가.
+				score += 1;
+				continue;
+			}
+		}
+	}
+}
+
+void GameLevel::ProcessCollisionPlayerAndObstacle()
+{
+}
+
+void GameLevel::ProcessCollisionPlayerAndItem()
+{
+
+	//Player* player = nullptr;
+	// 플레이어 탄약과 장애물 액터 필터링.
+	std::vector<Actor*> players;
+	std::vector<Item*> items;
+
+	// 액터 필터링.
+	for (Actor* const actor : actors)
+	{
+		if (actor->IsTypeOf<Player>())
+		{
+			players.emplace_back(actor);
+			continue;
+		}
+
+		if (actor->IsTypeOf<Item>())
+		{
+			items.emplace_back(actor->As<Item>());
+		}
+	}
+
+	// 판정 안해도 되는지 확인.
+	if (players.size() == 0 || items.size() == 0)
+	{
+		return;
+	}
+
+	// 충돌 판정.
+	for (Actor* const player : players)
+	{
+		for (Item* const item : items)
+		{
+			// AABB 겹침 판정.
+			if (player->TestIntersect(item))
+			{
+				//아이템  충돌 함수 호출
+				item->TackeDamaged();
+				
+				// 점수 추가.
+				coin += 5;
+				continue;
+			}
+		}
+	}
+}
+
+void GameLevel::ShowScore()
+{
+	sprintf_s(scoreString, 128, "Score: %d             Coin: %d", score, coin);
+	Renderer::Get().Submit(scoreString,	Vector2(1, Engine::Get().GetHeight() - 1));
+
+	// --- 디버깅용 속도 업 상태 표시 추가 ---
+	if (!isPlayerDead && Player::Get().IsSpeedBuffActive())
+	{
+		// 화면 좌측 상단이나 적절한 위치에 버프 상태 출력
+		Renderer::Get().Submit("!!! SPEED BOOST ACTIVE !!!", Vector2(1, 1));
+	}
+}
+
